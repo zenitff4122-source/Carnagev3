@@ -1,0 +1,110 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Auto-Setup Game & Capacitor
+        run: |
+          mkdir -p www
+          if [ -f "www/index.html" ]; then
+            echo "Found www/index.html"
+          elif [ -f "index.html" ]; then
+            cp index.html www/index.html
+          else
+            HTML_FILE=$(ls *.html | head -n 1)
+            cp "$HTML_FILE" www/index.html
+          fi
+
+          cat << 'EOF' > package.json
+          {
+            "name": "carnage-battlegrounds-3d",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/core": "^6.1.2"
+            },
+            "devDependencies": {
+              "@capacitor/android": "^6.1.2",
+              "@capacitor/cli": "^6.1.2"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.carnagewar.battlegrounds3d",
+            "appName": "Carnage Battlegrounds 3D",
+            "webDir": "www",
+            "android": {
+              "allowMixedContent": true,
+              "backgroundColor": "#0a0d12"
+            },
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
+
+      - name: Build Android APK (Immersive Fullscreen + Landscape)
+        run: |
+          npm install
+          npx cap add android
+          python3 - << 'PY'
+          import glob
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          if 'android:hardwareAccelerated' not in s:
+              s = s.replace('<application', '<application android:hardwareAccelerated="true"', 1)
+          if 'android:screenOrientation' not in s:
+              s = s.replace('android:name=".MainActivity"', 'android:name=".MainActivity" android:screenOrientation="sensorLandscape"', 1)
+          open(p, 'w').write(s)
+
+          for mp in glob.glob('android/app/src/main/java/**/MainActivity.java', recursive=True):
+              ms = open(mp).read()
+              if 'SYSTEM_UI_FLAG_IMMERSIVE_STICKY' not in ms:
+                  ms = ms.replace('public class MainActivity extends BridgeActivity {}', '''import android.view.View;
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onWindowFocusChanged(boolean hasFocus) {
+              super.onWindowFocusChanged(hasFocus);
+              if (hasFocus) {
+                getWindow().getDecorView().setSystemUiVisibility(
+                  View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                  | View.SYSTEM_UI_FLAG_FULLSCREEN
+                  | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                  | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                  | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                  | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                );
+              }
+            }
+          }''')
+                  open(mp, 'w').write(ms)
+          PY
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarnageBattlegrounds3D-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
